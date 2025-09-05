@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <title>Stock Average & DCA Planner (All-in-One)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body{font-family:Segoe UI,Arial,sans-serif;margin:0;background:#0b1220;color:#e8eefc}
+    .container{max-width:1200px;margin:32px auto;padding:0 16px}
+    .card{background:#111a2b;border-radius:16px;padding:18px;margin-bottom:20px}
+    h2{margin-top:0}
+    label{display:block;font-size:.9rem;color:#a8b3cf;margin-top:8px}
+    input,select,button{width:100%;padding:8px;border-radius:8px;border:1px solid #333;background:#0e1627;color:#e8eefc}
+    button{cursor:pointer;background:#2a72ff;border:none;margin-top:10px}
+    button:hover{background:#1d56c9}
+    table{width:100%;border-collapse:collapse;margin-top:12px;font-size:.9rem}
+    th,td{border-bottom:1px solid #333;padding:6px;text-align:right}
+    th:first-child,td:first-child{text-align:left}
+    canvas{background:#0e1627;border-radius:12px;padding:10px}
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <h2>TradingView Chart</h2>
+    <label>Symbol</label><input id="symbol" placeholder="เช่น NASDAQ:AAPL">
+    <button id="btn-embed">อัปเดตกราฟ</button>
+    <div id="tv-wrap" style="height:500px;margin-top:12px;background:#0e1627;border-radius:12px"></div>
+  </div>
+
+  <div class="card">
+    <h2>One-time Average Calculator</h2>
+    <label>Current Shares</label><input id="o-shares" type="number">
+    <label>Current Avg Price</label><input id="o-avg" type="number">
+    <label>Market Price</label><input id="o-market" type="number">
+    <label>New Invest Amount</label><input id="o-invest" type="number">
+    <button id="o-calc">Calculate Average</button>
+    <div id="o-result" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
+    <h2>DCA + Dividend Planner</h2>
+    <label>Current Shares</label><input id="shares" type="number">
+    <label>Current Avg Price</label><input id="avgPrice" type="number">
+    <label>Market Price</label><input id="marketPrice" type="number">
+    <label>Invest Amount per Round</label><input id="dcaAmount" type="number">
+    <label>Rounds</label><input id="rounds" type="number" value="12">
+    <label>Price Drift % per Round</label><input id="drift" type="number" value="0">
+    <hr>
+    <label>Dividend Yield % (annual)</label><input id="divYield" type="number" value="5">
+    <label>Dividend Frequency</label>
+    <select id="divFreq">
+      <option value="12">Monthly</option>
+      <option value="4" selected>Quarterly</option>
+      <option value="1">Yearly</option>
+    </select>
+    <button onclick="simulate()">Simulate</button>
+    <button onclick="exportCSV()">Export CSV</button>
+    <div id="summary" style="margin-top:12px"></div>
+    <canvas id="chart" height="300"></canvas>
+    <div id="table"></div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+function fmt(n,d=2){return Number(n).toLocaleString(undefined,{minimumFractionDigits:d,maximumFractionDigits:d});}
+
+// TradingView embed
+function embedTV(){
+  const sym=document.getElementById('symbol').value||'NASDAQ:AAPL';
+  document.getElementById('tv-wrap').innerHTML='<div id="tv-widget" style="width:100%;height:100%"></div>';
+  const s=document.createElement('script');
+  s.src='https://s3.tradingview.com/tv.js';
+  s.onload=()=>{new TradingView.widget({container_id:'tv-widget',autosize:true,symbol:sym,interval:'D',theme:'dark'});}
+  document.body.appendChild(s);
+}
+document.getElementById('btn-embed').onclick=embedTV;
+embedTV();
+
+// One-time calc
+document.getElementById('o-calc').onclick=()=>{
+  let sh=parseFloat(document.getElementById('o-shares').value)||0;
+  let avg=parseFloat(document.getElementById('o-avg').value)||0;
+  let mp=parseFloat(document.getElementById('o-market').value)||0;
+  let invest=parseFloat(document.getElementById('o-invest').value)||0;
+  if(mp<=0||sh<0){document.getElementById('o-result').innerHTML="Invalid input";return;}
+  let curVal=sh*avg;
+  let newShares=invest/mp;
+  let totalSh=sh+newShares;
+  let totalCost=curVal+invest;
+  let newAvg=totalCost/totalSh;
+  document.getElementById('o-result').innerHTML=`New Shares: ${fmt(newShares,4)} | Total Shares: ${fmt(totalSh,4)} | New Avg: ${fmt(newAvg,4)}`;
+};
+
+// DCA + Dividend simulation
+let lastRows=[];
+function simulate(){
+  let shares=parseFloat(document.getElementById('shares').value)||0;
+  let avg=parseFloat(document.getElementById('avgPrice').value)||0;
+  let price=parseFloat(document.getElementById('marketPrice').value)||0;
+  let invest=parseFloat(document.getElementById('dcaAmount').value)||0;
+  let rounds=parseInt(document.getElementById('rounds').value)||0;
+  let drift=1+(parseFloat(document.getElementById('drift').value)||0)/100;
+  let divYield=parseFloat(document.getElementById('divYield').value)||0;
+  let divFreq=parseInt(document.getElementById('divFreq').value)||1;
+
+  let totShares=shares;
+  let totCost=shares*avg;
+  let divAcc=0;
+  let labels=[],avgLine=[],priceLine=[],divLine=[];
+  let rows=[];
+  for(let i=1;i<=rounds;i++){
+    let buy=invest/price;
+    totShares+=buy;
+    totCost+=invest;
+    let newAvg=totCost/totShares;
+    let divThis=0;
+    if(i%(Math.round(rounds/divFreq))===0){
+      let annualPerShare=price*(divYield/100);
+      let perRound=annualPerShare/divFreq;
+      divThis=perRound*totShares;
+      divAcc+=divThis;
+    }
+    rows.push({i,price,invest,buy,totShares,totCost,newAvg,divThis,divAcc});
+    labels.push("R"+i);
+    avgLine.push(newAvg);
+    priceLine.push(price);
+    divLine.push(divAcc);
+    price*=drift;
+  }
+  lastRows=rows;
+  let last=rows[rows.length-1];
+  document.getElementById('summary').innerHTML=`
+    Total Shares: ${fmt(last.totShares,4)}<br>
+    Final Avg Price: ${fmt(last.newAvg,4)}<br>
+    Total Cost: ${fmt(last.totCost,2)}<br>
+    Total Dividend Accumulated: ${fmt(last.divAcc,2)}
+  `;
+  let html="<table><tr><th>Round</th><th>Price</th><th>Invest</th><th>Shares</th><th>Total Shares</th><th>Avg Price</th><th>Div This</th><th>Div Acc</th></tr>";
+  rows.forEach(r=>{
+    html+=`<tr><td>${r.i}</td><td>${fmt(r.price,2)}</td><td>${fmt(r.invest,2)}</td><td>${fmt(r.buy,4)}</td><td>${fmt(r.totShares,4)}</td><td>${fmt(r.newAvg,4)}</td><td>${fmt(r.divThis,2)}</td><td>${fmt(r.divAcc,2)}</td></tr>`;
+  });
+  html+="</table>";
+  document.getElementById('table').innerHTML=html;
+  if(window.myChart){window.myChart.destroy();}
+  let ctx=document.getElementById('chart').getContext('2d');
+  window.myChart=new Chart(ctx,{
+    type:'line',
+    data:{labels:labels,datasets:[
+      {label:'Market Price',data:priceLine,borderColor:'#4ea1ff',fill:false},
+      {label:'Avg Price',data:avgLine,borderColor:'#38c172',fill:false},
+      {label:'Dividend Accumulated',data:divLine,borderColor:'#ffce56',fill:false,yAxisID:'y1'}
+    ]},
+    options:{scales:{y:{type:'linear',position:'left',title:{display:true,text:'Price'}},y1:{type:'linear',position:'right',title:{display:true,text:'Dividend'},grid:{drawOnChartArea:false}}}}
+  });
+}
+
+function exportCSV(){
+  if(!lastRows.length){alert("Run simulation first");return;}
+  let header=["Round","Price","Invest","Shares","TotalShares","TotalCost","AvgPrice","DivThis","DivAcc"];
+  let lines=[header.join(",")];
+  lastRows.forEach(r=>{
+    lines.push([r.i,r.price,r.invest,r.buy,r.totShares,r.totCost,r.newAvg,r.divThis,r.divAcc].join(","));
+  });
+  let blob=new Blob([lines.join("\n")],{type:"text/csv"});
+  let url=URL.createObjectURL(blob);
+  let a=document.createElement("a");a.href=url;a.download="dca_dividend.csv";a.click();URL.revokeObjectURL(url);
+}
+</script>
+</body>
+</html>
